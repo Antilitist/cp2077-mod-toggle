@@ -714,6 +714,7 @@ class ModManager:
         self._staged_cache: dict[str, list[tuple[str, Path]]] | None = None
         self._owner_index: dict[str, str] | None = None
         self._enabled_keys: dict[str, set[str]] | None = None
+        self._defer_save = False
         self.state = self._load_state()
 
     def _invalidate_staged_cache(self) -> None:
@@ -749,6 +750,8 @@ class ModManager:
 
     def _save_state(self) -> None:
         """Write ``state.json`` by temp file + ``os.replace``."""
+        if self._defer_save:
+            return
         self.state["app_version"] = APP_VERSION
         self.state["game_path"] = str(self.game_path)
         payload = json.dumps(self.state, indent=2, ensure_ascii=False) + "\n"
@@ -1515,7 +1518,7 @@ class ModManager:
             self._save_state()
             self._consume_configs(name, restored)
             journal.commit()
-            self._invalidate_owner_index()
+            self._index_enabled_mod(name)
             self._log(f'enable "{name}": {len(deployed)} files on')
             return name
         except ModEngineError:
@@ -1566,6 +1569,32 @@ class ModManager:
     def _ensure_owner_index(self) -> None:
         if self._owner_index is None or self._enabled_keys is None:
             self._rebuild_owner_index()
+
+    def _index_enabled_mod(self, name: str) -> None:
+        """Add one enabled mod to the owner index without a full rebuild."""
+        if self._owner_index is None or self._enabled_keys is None:
+            return
+        info = self.state.get("mods", {}).get(name) or {}
+        keys: set[str] = set()
+        for entry in info.get("deployed") or []:
+            if not isinstance(entry, dict):
+                continue
+            try:
+                key = norm_key(entry.get("path", ""))
+            except ModEngineError:
+                continue
+            keys.add(key)
+            self._owner_index[key] = name
+        self._enabled_keys[name] = keys
+
+    def _unindex_mod(self, name: str) -> None:
+        """Drop one mod from the owner index without a full rebuild."""
+        if self._owner_index is None or self._enabled_keys is None:
+            return
+        keys = self._enabled_keys.pop(name, set())
+        for key in keys:
+            if self._owner_index.get(key) == name:
+                del self._owner_index[key]
 
     def _owner_of(self, rel: str) -> str | None:
         self._ensure_owner_index()
@@ -1865,7 +1894,7 @@ class ModManager:
             self._disable_body(name, info)
             self._save_state()
             snap.discard()
-            self._invalidate_owner_index()
+            self._unindex_mod(name)
             self._log(f'disable "{name}": off')
             return name
         except ModEngineError:
@@ -2352,17 +2381,25 @@ class ModManager:
 
         turned_off: list[str] = []
         turned_on: list[str] = []
-        for name in self._mod_names():
-            want = normalized[name] if name in normalized else self.is_enabled(name)
-            if self.is_enabled(name) and not want:
-                self.disable(name)
-                turned_off.append(name)
-        for name in self._mod_names():
-            want = normalized[name] if name in normalized else self.is_enabled(name)
-            if want and not self.is_enabled(name):
-                # Bulk conflict scan already ran against the final on-set.
-                self.enable(name, skip_conflict_check=True)
-                turned_on.append(name)
+        self._defer_save = True
+        try:
+            for name in self._mod_names():
+                want = normalized[name] if name in normalized else self.is_enabled(name)
+                if self.is_enabled(name) and not want:
+                    self.disable(name)
+                    turned_off.append(name)
+            for name in self._mod_names():
+                want = normalized[name] if name in normalized else self.is_enabled(name)
+                if want and not self.is_enabled(name):
+                    # Bulk conflict scan already ran against the final on-set.
+                    self.enable(name, skip_conflict_check=True)
+                    turned_on.append(name)
+        except Exception:
+            self._defer_save = False
+            self._save_state()
+            raise
+        self._defer_save = False
+        self._save_state()
         self._log(
             f"apply: on {len(turned_on)}, off {len(turned_off)}"
         )
