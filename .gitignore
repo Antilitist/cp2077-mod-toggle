@@ -1,0 +1,31 @@
+# User data and generated folders
+state.json
+mods/
+downloads/
+backups/
+configs/
+test_out/
+_work/
+_no_game_/
+
+# Logs and backups
+*.log
+*.bak
+toggle_log.txt
+mock_deploy_proof*.txt
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+.idea/
+.vscode/
